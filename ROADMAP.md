@@ -59,3 +59,8 @@
 
 - Verified [Tests run #46177659275](https://github.com/SilverCrow2323/chd-batch-converter/actions/runs/46177659275) on `7d645ff`; Python compilation and unit tests passed, including the descriptor symlink-path guard.
 - The regression protects conversion/cleanup from a CUE track path redirected through an in-tree symlink. No conversion was run against user-owned disc images in this session; keep a real regular-file CUE/CHD round-trip and platform packaging check in the next release gate.
+
+## Release readiness verification — 2026-11-28
+
+- Workflow evidence: https://github.com/SilverCrow2323/chd-batch-converter/actions/runs/46180316822.
+- The converter test job passed on `3ffa648`, including the symlinked descriptor-reference guard. No real disc-image batch, optical-media read or large-library performance test is claimed.
