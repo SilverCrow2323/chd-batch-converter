@@ -54,3 +54,8 @@
 - Descriptor formats permit ambiguous or incomplete layouts; uncertain inputs must be skipped, not guessed.
 - Source cleanup is destructive by nature and remains the final, separately confirmed operation.
 - Large libraries need bounded scanning and cancellation that does not leave partially trusted cleanup state.
+
+## Evening verification — 2026-11-28
+
+- Verified [Tests run #46177659275](https://github.com/SilverCrow2323/chd-batch-converter/actions/runs/46177659275) on `7d645ff`; Python compilation and unit tests passed, including the descriptor symlink-path guard.
+- The regression protects conversion/cleanup from a CUE track path redirected through an in-tree symlink. No conversion was run against user-owned disc images in this session; keep a real regular-file CUE/CHD round-trip and platform packaging check in the next release gate.
