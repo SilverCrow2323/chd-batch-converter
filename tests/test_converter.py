@@ -79,7 +79,7 @@ class SymlinkReferenceTests(unittest.TestCase):
             link = root / "linked-track.bin"
             link.symlink_to(target)
             cue = root / "game.cue"
-            cue.write_text('FILE "linked-track.bin" BINARY\\n TRACK 01 MODE1/2352\\n', encoding="utf-8")
+            cue.write_text('FILE "linked-track.bin" BINARY\n TRACK 01 MODE1/2352\n', encoding="utf-8")
             job = app.make_job(cue)
             self.assertIn(link.absolute(), job.sources)
             self.assertNotIn(target.resolve(), job.sources)
@@ -110,7 +110,7 @@ class SymlinkReferenceTests(unittest.TestCase):
             link = root / "linked-track.bin"
             link.symlink_to(target)
             gdi = root / "game.gdi"
-            gdi.write_text('1\\n1 0 4 2352 "linked-track.bin" 0\\n', encoding="utf-8")
+            gdi.write_text('1\n1 0 4 2352 "linked-track.bin" 0\n', encoding="utf-8")
             job = app.make_job(gdi)
             self.assertIn(link.absolute(), job.sources)
             self.assertNotIn(target.resolve(), job.sources)
@@ -126,7 +126,7 @@ class SymlinkReferenceTests(unittest.TestCase):
             link = root / "linked-track.bin"
             link.symlink_to(target)
             toc = root / "game.toc"
-            toc.write_text('CD_DA\\nDATAFILE "linked-track.bin" 00:00:00\\n', encoding="utf-8")
+            toc.write_text('CD_DA\nDATAFILE "linked-track.bin" 00:00:00\n', encoding="utf-8")
             job = app.make_job(toc)
             self.assertIn(link.absolute(), job.sources)
             self.assertNotIn(target.resolve(), job.sources)
