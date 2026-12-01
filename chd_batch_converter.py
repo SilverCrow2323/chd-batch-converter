@@ -237,6 +237,11 @@ def make_job(descriptor: Path) -> DiscJob:
 
 
 def scan_for_jobs(root: Path, on_progress: Optional[Callable[[int, str], None]] = None) -> Tuple[List[DiscJob], int]:
+    root = Path(root)
+    if root.is_symlink():
+        raise ValueError("Selected source folder must not be a symbolic link.")
+    if not root.is_dir():
+        raise ValueError("Selected source folder is not a directory.")
     descriptors: List[Path] = []
     walked_dirs = 0
     for current, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
@@ -352,6 +357,8 @@ def prepare_preview(selected_jobs: Sequence[DiscJob], all_jobs: Sequence[DiscJob
         output = output_for(job)
         if len(output_owners[output.resolve(strict=False)]) > 1:
             reason = "Output filename collision: multiple discovered descriptors would create this CHD."
+        elif output.is_symlink():
+            reason = "Output path is a symbolic link; it will not be replaced."
         elif output.exists():
             reason = "Output already exists; it will not be overwritten."
         entries.append(PreviewEntry(job, reason is None, reason or ""))
