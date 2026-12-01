@@ -70,6 +70,21 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(refs, {track.resolve()})
 
 
+    def test_scan_rejects_a_symlinked_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            actual = base / "library"
+            actual.mkdir()
+            (actual / "disc.iso").write_bytes(b"0" * 2048)
+            alias = base / "library-link"
+            try:
+                alias.symlink_to(actual, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not supported on this runner")
+            with self.assertRaisesRegex(ValueError, "must not be a symbolic link"):
+                app.scan_for_jobs(alias)
+
+
 class CleanupSafetyTests(unittest.TestCase):
     def _make_two_cues(self, root):
         shared = root / "shared.bin"
@@ -210,6 +225,25 @@ class ConversionFlowTests(unittest.TestCase):
             self.assertTrue(iso.exists())
             self.assertFalse(list(root.glob("*.partial.chd")))
 
+
+
+    def test_preview_refuses_a_symlinked_output_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            iso = root / "disc.iso"
+            iso.write_bytes(b"0" * 2048)
+            target = root / "outside.chd"
+            target.write_bytes(b"preserve external output")
+            output = root / "disc.chd"
+            try:
+                output.symlink_to(target)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not supported on this runner")
+            job = app.make_job(iso)
+            entry = app.prepare_preview([job], [job], root)[0]
+            self.assertFalse(entry.ready)
+            self.assertIn("symbolic link", entry.reason)
+            self.assertEqual(target.read_bytes(), b"preserve external output")
 
 
 class MainMenuTests(unittest.TestCase):
