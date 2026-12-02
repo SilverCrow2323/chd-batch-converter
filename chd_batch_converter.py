@@ -362,6 +362,8 @@ def has_symlink_component(path: Path, root: Path) -> bool:
     except (ValueError, OSError):
         return True
     current = Path(os.path.abspath(root))
+    if current.is_symlink():
+        return True
     for part in relative.parts:
         current = current / part
         try:
