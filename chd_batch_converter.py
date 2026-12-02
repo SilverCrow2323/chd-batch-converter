@@ -16,6 +16,7 @@ import os
 import platform
 import re
 import selectors
+import stat
 import shlex
 import shutil
 import subprocess
@@ -36,6 +37,8 @@ SUPPORTED_EXTENSIONS = (".cue", ".gdi", ".toc", ".iso")
 DEFAULT_EXTENSIONS = (".cue", ".gdi", ".toc", ".iso")
 TRACK_FILE_EXTENSIONS = {".bin", ".raw", ".img", ".wav", ".iso", ".mp3", ".flac", ".aiff", ".ape"}
 AUTO_DVD_THRESHOLD = 900 * 1024 * 1024  # Heuristic only; ISO has no reliable CD/DVD marker.
+MAX_DESCRIPTOR_BYTES = 1024 * 1024
+MAX_DESCRIPTOR_LINE_BYTES = 4096
 CONFIG_DIR = Path.home() / ".config" / "spdw-factory"
 CONFIG_FILE = CONFIG_DIR / "chd-batch-converter.json"
 LOG_DIR = Path.home() / ".local" / "share" / "spdw-factory" / "chd-batch-converter" / "logs"
@@ -127,8 +130,25 @@ def probe_chdman(chdman: Optional[str]) -> Tuple[bool, str]:
 
 
 def read_text_compat(path: Path) -> str:
-    with path.open("r", encoding="utf-8-sig", errors="replace") as stream:
-        return stream.read()
+    try:
+        metadata = path.lstat()
+    except OSError as exc:
+        raise ValueError("Descriptor cannot be inspected: " + str(exc)) from exc
+    if path.is_symlink() or not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("Descriptor must be a regular, non-symlink file.")
+    if metadata.st_size > MAX_DESCRIPTOR_BYTES:
+        raise ValueError("Descriptor exceeds the 1 MiB input limit.")
+    try:
+        with path.open("rb") as stream:
+            payload = stream.read(MAX_DESCRIPTOR_BYTES + 1)
+    except OSError as exc:
+        raise ValueError("Descriptor cannot be read: " + str(exc)) from exc
+    if len(payload) > MAX_DESCRIPTOR_BYTES:
+        raise ValueError("Descriptor exceeds the 1 MiB input limit.")
+    text = payload.decode("utf-8-sig", errors="replace")
+    if any(len(line.encode("utf-8")) > MAX_DESCRIPTOR_LINE_BYTES for line in text.splitlines()):
+        raise ValueError("Descriptor contains a line longer than 4096 UTF-8 bytes.")
+    return text
 
 
 def parse_cue(path: Path) -> Tuple[Set[Path], bool, List[str]]:
@@ -137,7 +157,7 @@ def parse_cue(path: Path) -> Tuple[Set[Path], bool, List[str]]:
     notes: List[str] = []
     try:
         lines = read_text_compat(path).splitlines()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return references, False, ["Could not read CUE sheet: " + str(exc)]
     for line_number, line in enumerate(lines, 1):
         if not re.match(r"^\s*FILE\s+", line, flags=re.IGNORECASE):
@@ -165,7 +185,7 @@ def parse_gdi(path: Path) -> Tuple[Set[Path], bool, List[str]]:
     notes: List[str] = []
     try:
         lines = read_text_compat(path).splitlines()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return references, False, ["Could not read GDI sheet: " + str(exc)]
     if not lines or not lines[0].strip().isdigit():
         complete = False
@@ -194,7 +214,7 @@ def parse_toc(path: Path) -> Tuple[Set[Path], bool, List[str]]:
     notes: List[str] = []
     try:
         lines = read_text_compat(path).splitlines()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return references, False, ["Could not read TOC sheet: " + str(exc)]
     file_commands = {"FILE", "DATAFILE", "AUDIOFILE", "FIFO"}
     for line_number, line in enumerate(lines, 1):
@@ -294,7 +314,7 @@ def mark_playlist_dependencies(root: Path, jobs: Sequence[DiscJob]) -> None:
                 continue
             try:
                 lines = read_text_compat(playlist).splitlines()
-            except OSError:
+            except (OSError, ValueError):
                 continue
             for line in lines:
                 item = line.strip()
