@@ -38,6 +38,7 @@ TRACK_FILE_EXTENSIONS = {".bin", ".raw", ".img", ".wav", ".iso", ".mp3", ".flac"
 AUTO_DVD_THRESHOLD = 900 * 1024 * 1024  # Heuristic only; ISO has no reliable CD/DVD marker.
 CONFIG_DIR = Path.home() / ".config" / "spdw-factory"
 CONFIG_FILE = CONFIG_DIR / "chd-batch-converter.json"
+CONFIG_MAX_BYTES = 16 * 1024
 LOG_DIR = Path.home() / ".local" / "share" / "spdw-factory" / "chd-batch-converter" / "logs"
 
 
@@ -70,10 +71,32 @@ def default_config() -> Dict[str, object]:
     return {"extensions": list(DEFAULT_EXTENSIONS), "delete_sources": False, "iso_mode": "auto"}
 
 
+def _has_symlink_component(path: Path) -> bool:
+    absolute = Path(os.path.abspath(os.fspath(path)))
+    current = Path(absolute.anchor)
+    for component in absolute.parts[1:]:
+        current = current / component
+        if current.is_symlink():
+            return True
+    return False
+
+
+def _config_paths_safe() -> bool:
+    return not _has_symlink_component(CONFIG_DIR) and not _has_symlink_component(CONFIG_FILE)
+
+
 def load_config() -> Dict[str, object]:
     config = default_config()
     try:
-        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if not _config_paths_safe() or not CONFIG_FILE.is_file():
+            return config
+        if CONFIG_FILE.stat().st_size > CONFIG_MAX_BYTES:
+            return config
+        with CONFIG_FILE.open("rb") as stream:
+            payload = stream.read(CONFIG_MAX_BYTES + 1)
+        if len(payload) > CONFIG_MAX_BYTES:
+            return config
+        data = json.loads(payload.decode("utf-8"))
         if isinstance(data, dict):
             exts = data.get("extensions")
             if isinstance(exts, list):
@@ -88,14 +111,32 @@ def load_config() -> Dict[str, object]:
 
 
 def save_config(config: Dict[str, object]) -> None:
+    temporary = None
     try:
+        if not _config_paths_safe():
+            return
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        temporary = CONFIG_FILE.with_suffix(".tmp")
-        temporary.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        if not _config_paths_safe():
+            return
+        temporary = CONFIG_DIR / (".chd-batch-converter." + uuid.uuid4().hex + ".tmp")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(temporary, flags, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(config, indent=2) + "\n")
+        if not _config_paths_safe():
+            return
         os.replace(temporary, CONFIG_FILE)
-    except OSError:
-        # Preferences are helpful, but a read-only home directory must not stop conversion.
+        os.chmod(CONFIG_FILE, 0o600)
+    except (OSError, ValueError, TypeError):
+        # Preferences are helpful, but an unsafe or read-only home must not stop conversion.
         pass
+    finally:
+        if temporary is not None and temporary.exists():
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
 
 
 def find_chdman() -> Optional[str]:
@@ -149,7 +190,7 @@ def parse_cue(path: Path) -> Tuple[Set[Path], bool, List[str]]:
             candidate = Path(tokens[1].replace("\\", os.sep))
             if not candidate.is_absolute():
                 candidate = path.parent / candidate
-            references.add(candidate.resolve(strict=False))
+            references.add(Path(os.path.abspath(candidate)))
         except (ValueError, OSError) as exc:
             complete = False
             notes.append("CUE line %d: could not parse FILE path (%s)." % (line_number, exc))
@@ -178,7 +219,7 @@ def parse_gdi(path: Path) -> Tuple[Set[Path], bool, List[str]]:
             candidate = Path(tokens[4].replace("\\", os.sep))
             if not candidate.is_absolute():
                 candidate = path.parent / candidate
-            references.add(candidate.resolve(strict=False))
+            references.add(Path(os.path.abspath(candidate)))
         except (ValueError, OSError) as exc:
             complete = False
             notes.append("GDI line %d: could not parse track path (%s)." % (line_number, exc))
@@ -210,7 +251,7 @@ def parse_toc(path: Path) -> Tuple[Set[Path], bool, List[str]]:
             candidate = Path(tokens[1].replace("\\", os.sep))
             if not candidate.is_absolute():
                 candidate = path.parent / candidate
-            references.add(candidate.resolve(strict=False))
+            references.add(Path(os.path.abspath(candidate)))
         except (ValueError, OSError) as exc:
             complete = False
             notes.append("TOC line %d: could not parse source path (%s)." % (line_number, exc))
@@ -232,7 +273,7 @@ def make_job(descriptor: Path) -> DiscJob:
         refs, complete, notes = parse_toc(descriptor)
         return DiscJob(descriptor, "createcd", refs, complete, notes=notes)
     if extension == ".iso":
-        return DiscJob(descriptor, "createdvd", {descriptor.resolve(strict=False)}, True)
+        return DiscJob(descriptor, "createdvd", {Path(os.path.abspath(descriptor))}, True)
     raise ValueError("Unsupported input type: " + descriptor.suffix)
 
 
@@ -307,13 +348,35 @@ def mark_playlist_dependencies(root: Path, jobs: Sequence[DiscJob]) -> None:
 
 def is_inside(path: Path, root: Path) -> bool:
     try:
-        path.resolve(strict=False).relative_to(root.resolve(strict=False))
+        Path(os.path.abspath(path)).relative_to(Path(os.path.abspath(root)))
         return True
     except (ValueError, OSError):
         return False
 
 
+def has_symlink_component(path: Path, root: Path) -> bool:
+    """Fail closed if the lexical path or any component below root is a symlink."""
+    try:
+        absolute = Path(os.path.abspath(path))
+        relative = absolute.relative_to(Path(os.path.abspath(root)))
+    except (ValueError, OSError):
+        return True
+    current = Path(os.path.abspath(root))
+    if current.is_symlink():
+        return True
+    for part in relative.parts:
+        current = current / part
+        try:
+            if current.is_symlink():
+                return True
+        except OSError:
+            return True
+    return False
+
+
 def check_job_structure(job: DiscJob, root: Path) -> Optional[str]:
+    if has_symlink_component(job.descriptor, root):
+        return "Descriptor path contains a symbolic link; refusing automatic conversion and cleanup."
     try:
         size = job.descriptor.stat().st_size
     except OSError as exc:
@@ -332,6 +395,8 @@ def check_job_structure(job: DiscJob, root: Path) -> Optional[str]:
     if not job.sources:
         return "No referenced track files were identified."
     for source in job.sources:
+        if has_symlink_component(source, root):
+            return "Referenced track path contains a symbolic link; refusing automatic conversion and cleanup."
         if not is_inside(source, root):
             job.references_complete = False
             job.notes.append("External source will be preserved: " + str(source))
