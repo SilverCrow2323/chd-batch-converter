@@ -268,5 +268,30 @@ class MainMenuTests(unittest.TestCase):
             self.assertIn("No descriptors matched", notice)
 
 
+    def test_descriptor_reader_rejects_oversized_input_and_long_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            oversized = root / "oversized.cue"
+            oversized.write_bytes(b"x" * (app.MAX_DESCRIPTOR_BYTES + 1))
+            with self.assertRaisesRegex(ValueError, "1 MiB input limit"):
+                app.read_text_compat(oversized)
+            long_line = root / "long-line.cue"
+            long_line.write_text("x" * (app.MAX_DESCRIPTOR_LINE_BYTES + 1), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "4096 UTF-8 bytes"):
+                app.read_text_compat(long_line)
+
+    def test_descriptor_reader_rejects_symlinked_and_special_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target.cue"
+            target.write_text('FILE "disc.bin" BINARY\\n', encoding="utf-8")
+            alias = root / "alias.cue"
+            try:
+                alias.symlink_to(target)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not supported on this runner")
+            with self.assertRaisesRegex(ValueError, "regular, non-symlink"):
+                app.read_text_compat(alias)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
