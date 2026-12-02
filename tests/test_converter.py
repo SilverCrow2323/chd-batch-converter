@@ -70,6 +70,21 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(refs, {track.resolve()})
 
 
+    def test_scan_rejects_a_symlinked_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            actual = base / "library"
+            actual.mkdir()
+            (actual / "disc.iso").write_bytes(b"0" * 2048)
+            alias = base / "library-link"
+            try:
+                alias.symlink_to(actual, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not supported on this runner")
+            with self.assertRaisesRegex(ValueError, "must not be a symbolic link"):
+                app.scan_for_jobs(alias)
+
+
 class CleanupSafetyTests(unittest.TestCase):
     def _make_two_cues(self, root):
         shared = root / "shared.bin"
@@ -110,6 +125,25 @@ class CleanupSafetyTests(unittest.TestCase):
             self.assertFalse(shared.exists())
             self.assertFalse(first.descriptor.exists())
             self.assertFalse(second.descriptor.exists())
+
+    def test_source_modified_after_scan_is_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared, first, second = self._make_two_cues(root)
+            jobs = [first, second]
+            signatures = app.collect_initial_signatures(jobs)
+            original_size = shared.stat().st_size
+            shared.write_bytes(b"X" * original_size)
+            deleted, preserved, details = app.delete_successful_sources(
+                root, jobs,
+                [app.JobResult(first, "SUCCESS"), app.JobResult(second, "SUCCESS")],
+                signatures,
+            )
+            self.assertTrue(shared.exists(), "changed source must never be deleted")
+            self.assertEqual(shared.stat().st_size, original_size)
+            self.assertGreaterEqual(preserved, 1)
+            self.assertTrue(any("changed or could not be checked" in line for line in details))
+            self.assertGreaterEqual(deleted, 2, "unchanged descriptors remain eligible")
 
     def test_m3u_backed_descriptor_is_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -193,6 +227,25 @@ class ConversionFlowTests(unittest.TestCase):
 
 
 
+    def test_preview_refuses_a_symlinked_output_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            iso = root / "disc.iso"
+            iso.write_bytes(b"0" * 2048)
+            target = root / "outside.chd"
+            target.write_bytes(b"preserve external output")
+            output = root / "disc.chd"
+            try:
+                output.symlink_to(target)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not supported on this runner")
+            job = app.make_job(iso)
+            entry = app.prepare_preview([job], [job], root)[0]
+            self.assertFalse(entry.ready)
+            self.assertIn("symbolic link", entry.reason)
+            self.assertEqual(target.read_bytes(), b"preserve external output")
+
+
 class MainMenuTests(unittest.TestCase):
     def test_start_is_first_menu_item_and_folder_selection_is_separate(self):
         items = app.main_menu_items(app.default_config())
@@ -214,6 +267,31 @@ class MainMenuTests(unittest.TestCase):
             self.assertEqual(selected, root)
             self.assertIn("No descriptors matched", notice)
 
+
+    def test_descriptor_reader_rejects_oversized_input_and_long_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            oversized = root / "oversized.cue"
+            oversized.write_bytes(b"x" * (app.MAX_DESCRIPTOR_BYTES + 1))
+            with self.assertRaisesRegex(ValueError, "1 MiB input limit"):
+                app.read_text_compat(oversized)
+            long_line = root / "long-line.cue"
+            long_line.write_text("x" * (app.MAX_DESCRIPTOR_LINE_BYTES + 1), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "4096 UTF-8 bytes"):
+                app.read_text_compat(long_line)
+
+    def test_descriptor_reader_rejects_symlinked_and_special_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target.cue"
+            target.write_text('FILE "disc.bin" BINARY\\n', encoding="utf-8")
+            alias = root / "alias.cue"
+            try:
+                alias.symlink_to(target)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlink creation is not supported on this runner")
+            with self.assertRaisesRegex(ValueError, "regular, non-symlink"):
+                app.read_text_compat(alias)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
