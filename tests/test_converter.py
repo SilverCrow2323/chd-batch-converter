@@ -71,6 +71,23 @@ class ParserTests(unittest.TestCase):
 
 
 class SymlinkReferenceTests(unittest.TestCase):
+    def test_symlinked_selected_root_is_rejected_before_conversion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            real_root = base / "real"
+            real_root.mkdir()
+            track = real_root / "track.bin"
+            track.write_bytes(b"track")
+            descriptor = real_root / "game.cue"
+            descriptor.write_text('FILE "track.bin" BINARY\\n TRACK 01 MODE1/2352\\n', encoding="utf-8")
+            alias = base / "selected"
+            alias.symlink_to(real_root, target_is_directory=True)
+            job = app.make_job(alias / "game.cue")
+            reason = app.check_job_structure(job, alias)
+            self.assertIn("descriptor path contains a symbolic link", reason.lower())
+            self.assertTrue(track.exists())
+            self.assertTrue(descriptor.exists())
+
     def test_cue_symlink_track_is_not_resolved_to_its_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
